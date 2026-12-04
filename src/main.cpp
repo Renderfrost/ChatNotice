@@ -1,15 +1,9 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/GameLevelManager.hpp>
 #include <Geode/modify/MenuLayer.hpp>
+#include <Geode/ui/OverlayManager.hpp>
 
 using namespace geode::prelude;
-
-static std::unordered_map<std::string, std::string> s_threadFingerprintMap;
-static bool s_threadsInitialized = false;
-
-static std::string s_lastNotifID = "";
-static bool s_notifsInitialized = false;
-static bool s_pollerStarted = false;
 
 enum class NoticeType {
     DM,
@@ -17,172 +11,220 @@ enum class NoticeType {
     Notification
 };
 
-std::vector<std::string> splitStr(std::string const& str, char delim) {
-    std::vector<std::string> parts;
-    std::stringstream ss(str);
-    std::string item;
-    while (std::getline(ss, item, delim)) {
-        parts.push_back(item);
-    }
-    return parts;
-}
+class NoticeOverlay : public CCNode {
+protected:
+    std::unordered_map<std::string, std::string> m_threadState;
+    std::string m_lastNotifID;
+    bool m_threadsReady = false;
+    bool m_notifsReady = false;
 
-std::unordered_map<std::string, std::string> parseKVEntry(std::string const& entry) {
-    std::unordered_map<std::string, std::string> map;
-    auto parts = splitStr(entry, ':');
-    for (size_t i = 0; i + 1 < parts.size(); i += 2) {
-        map[parts[i]] = parts[i + 1];
-    }
-    return map;
-}
+    bool init() override {
+        if (!CCNode::init()) return false;
+        this->setID("chat-notice-overlay"_spr);
 
-std::string decodeBase64(std::string const& encoded) {
-    if (encoded.empty()) return "";
-    return cocos2d::ZipUtils::base64URLDecode(encoded);
-}
-
-class ToastClickHandler : public CCObject {
-public:
-    NoticeType m_type;
-
-    static ToastClickHandler* create(NoticeType type) {
-        auto ret = new ToastClickHandler();
-        ret->m_type = type;
-        ret->autorelease();
-        return ret;
+        float interval = static_cast<float>(Mod::get()->getSettingValue<int64_t>("check-interval"));
+        this->schedule(schedule_selector(NoticeOverlay::onPollTimer), interval);
+        this->onPollTimer(0.f);
+        return true;
     }
 
-    void onClickToast(CCObject* sender) {
-        if (m_type == NoticeType::Notification) {
-            auto am = GJAccountManager::sharedState();
-            if (am && am->m_accountID > 0) {
-                if (auto profile = ProfilePage::create(am->m_accountID, true)) {
-                    profile->show();
-                }
-            }
-        } else {
-            if (auto page = MessageThreadsPage::create()) {
-                page->show();
-            }
-        }
-
-        if (auto btn = typeinfo_cast<CCNode*>(sender)) {
-            if (auto menu = btn->getParent()) {
-                menu->removeFromParent();
-            }
-        }
-    }
-};
-
-void showCustomCornerToast(NoticeType type, std::string const& title, std::string const& subtitle) {
-    bool hideInGameplay = Mod::get()->getSettingValue<bool>("hide-in-gameplay");
-    if (hideInGameplay && PlayLayer::get() != nullptr) {
-        return;
-    }
-
-    auto scene = CCDirector::sharedDirector()->getRunningScene();
-    if (!scene) return;
-
-    auto winSize = CCDirector::sharedDirector()->getWinSize();
-
-    auto box = CCScale9Sprite::create("square02b_001.png");
-    box->setContentSize({ 215.f, 52.f });
-    box->setOpacity(235);
-
-    if (type == NoticeType::Notification) {
-        box->setColor({ 15, 25, 42 });
-    } else if (type == NoticeType::GroupChat) {
-        box->setColor({ 22, 18, 38 });
-    } else {
-        box->setColor({ 16, 16, 28 });
-    }
-
-    const char* spriteName = (type == NoticeType::Notification) ? "GJ_infoIcon_001.png" : "GJ_chatBtn_001.png";
-    auto icon = CCSprite::createWithSpriteFrameName(spriteName);
-    if (icon) {
-        icon->setScale(type == NoticeType::Notification ? 0.85f : 0.55f);
-        icon->setPosition({ 25.f, 26.f });
-        box->addChild(icon);
-    }
-
-    auto titleLabel = CCLabelBMFont::create(title.c_str(), "goldFont.fnt");
-    titleLabel->setScale(0.45f);
-    titleLabel->setAnchorPoint({ 0.f, 0.5f });
-    titleLabel->setPosition({ 48.f, 34.f });
-    box->addChild(titleLabel);
-
-    auto subLabel = CCLabelBMFont::create(subtitle.c_str(), "bigFont.fnt");
-    subLabel->setScale(0.30f);
-    subLabel->setAnchorPoint({ 0.f, 0.5f });
-    subLabel->setPosition({ 48.f, 17.f });
-    subLabel->limitLabelWidth(156.f, 0.30f, 0.15f);
-    box->addChild(subLabel);
-
-    auto handler = ToastClickHandler::create(type);
-    auto button = CCMenuItemSpriteExtra::create(
-        box,
-        handler,
-        menu_selector(ToastClickHandler::onClickToast)
-    );
-    button->setSizeMult(1.05f);
-
-    auto menu = CCMenu::create();
-    menu->setPosition({ 0.f, 0.f });
-    menu->setZOrder(9999);
-    menu->addChild(button);
-
-    float targetX = winSize.width - 118.f;
-    float offscreenX = winSize.width + 125.f;
-    float posY = winSize.height - 36.f;
-
-    button->setPosition({ offscreenX, posY });
-    scene->addChild(menu);
-
-    FMODAudioEngine::sharedEngine()->playEffect("achievement_01.ogg");
-
-    button->runAction(CCSequence::create(
-        CCEaseBackOut::create(CCMoveTo::create(0.4f, { targetX, posY })),
-        CCDelayTime::create(4.5f),
-        CCEaseBackIn::create(CCMoveTo::create(0.35f, { offscreenX, posY })),
-        CCCallFunc::create(menu, callfunc_selector(CCNode::removeFromParent)),
-        nullptr
-    ));
-}
-
-class MessagePoller : public CCObject {
-public:
-    void checkServer(float dt) {
-        bool hideInGameplay = Mod::get()->getSettingValue<bool>("hide-in-gameplay");
-        if (hideInGameplay && PlayLayer::get() != nullptr) {
+    void onPollTimer(float) {
+        if (Mod::get()->getSettingValue<bool>("hide-in-gameplay") && PlayLayer::get()) {
             return;
         }
 
-        auto am = GJAccountManager::sharedState();
-        if (am && am->m_accountID > 0) {
-            if (auto glm = GameLevelManager::sharedState()) {
-                glm->getThreads(0, "", 0, "");
-                glm->getNotifications(0, 0);
+        auto am = GJAccountManager::get();
+        auto glm = GameLevelManager::get();
+        if (am && glm && am->m_accountID > 0) {
+            glm->getThreads(0, "", 0, "");
+            glm->getNotifications(0, 0);
+        }
+    }
+
+public:
+    static NoticeOverlay* create() {
+        auto ret = new NoticeOverlay();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+    void showToast(NoticeType type, std::string const& title, std::string const& subtitle) {
+        if (Mod::get()->getSettingValue<bool>("hide-in-gameplay") && PlayLayer::get()) {
+            return;
+        }
+
+        auto winSize = CCDirector::get()->getWinSize();
+
+        auto bg = CCScale9Sprite::create("square02b_001.png");
+        bg->setContentSize({ 215.f, 52.f });
+        bg->setOpacity(235);
+        bg->setColor(type == NoticeType::Notification ? ccColor3B{ 15, 25, 42 } : ccColor3B{ 18, 16, 30 });
+
+        auto iconName = type == NoticeType::Notification ? "GJ_infoIcon_001.png" : "GJ_chatBtn_001.png";
+        if (auto icon = CCSprite::createWithSpriteFrameName(iconName)) {
+            icon->setScale(type == NoticeType::Notification ? 0.85f : 0.55f);
+            icon->setPosition({ 25.f, 26.f });
+            bg->addChild(icon);
+        }
+
+        auto titleLabel = CCLabelBMFont::create(title.c_str(), "goldFont.fnt");
+        titleLabel->setScale(0.45f);
+        titleLabel->setAnchorPoint({ 0.f, 0.5f });
+        titleLabel->setPosition({ 48.f, 34.f });
+        bg->addChild(titleLabel);
+
+        auto subLabel = CCLabelBMFont::create(subtitle.c_str(), "bigFont.fnt");
+        subLabel->setScale(0.30f);
+        subLabel->setAnchorPoint({ 0.f, 0.5f });
+        subLabel->setPosition({ 48.f, 17.f });
+        subLabel->limitLabelWidth(156.f, 0.30f, 0.15f);
+        bg->addChild(subLabel);
+
+        auto menu = CCMenu::create();
+        menu->setPosition({ 0.f, 0.f });
+
+        auto btn = CCMenuItemExt::createSpriteExtra(bg, [type, menu](auto) {
+            if (type == NoticeType::Notification) {
+                if (auto am = GJAccountManager::get(); am && am->m_accountID > 0) {
+                    if (auto profile = ProfilePage::create(am->m_accountID, true)) {
+                        profile->show();
+                    }
+                }
+            } else {
+                if (auto page = MessageThreadsPage::create()) {
+                    page->show();
+                }
             }
+            menu->removeFromParent();
+        });
+        btn->setSizeMult(1.05f);
+        menu->addChild(btn);
+        this->addChild(menu);
+
+        float targetX = winSize.width - 118.f;
+        float hiddenX = winSize.width + 125.f;
+        float posY = winSize.height - 36.f;
+
+        btn->setPosition({ hiddenX, posY });
+
+        if (Mod::get()->getSettingValue<bool>("play-sound")) {
+            FMODAudioEngine::sharedEngine()->playEffect("achievement_01.ogg");
+        }
+
+        btn->runAction(CCSequence::create(
+            CCEaseBackOut::create(CCMoveTo::create(0.4f, { targetX, posY })),
+            CCDelayTime::create(4.5f),
+            CCEaseBackIn::create(CCMoveTo::create(0.35f, { hiddenX, posY })),
+            CallFuncExt::create([menu] { menu->removeFromParent(); }),
+            nullptr
+        ));
+    }
+
+    void handleThreadsResponse(std::string const& response) {
+        if (response.empty() || response == "-1" || response.find(':') == std::string::npos) {
+            return;
+        }
+
+        auto sections = utils::string::split(response, "#");
+        auto am = GJAccountManager::get();
+        std::string myID = am ? std::to_string(am->m_accountID) : "";
+
+        for (auto const& entry : utils::string::split(sections[0], "|")) {
+            auto parts = utils::string::split(entry, ":");
+            if (parts.size() < 7 || parts[0].empty()) continue;
+
+            std::string const& threadID = parts[0];
+            std::string const& unreadCount = parts[4];
+            std::string const& lastSenderID = parts[5];
+
+            // Skip index 6 (relative timestamp like "3 minutes") so time ticks do not re-trigger alerts
+            std::string fingerprint = unreadCount + ":" + lastSenderID;
+            for (size_t i = 7; i < parts.size(); ++i) {
+                fingerprint += ":" + parts[i];
+            }
+
+            if (!m_threadsReady) {
+                m_threadState[threadID] = fingerprint;
+                continue;
+            }
+
+            auto it = m_threadState.find(threadID);
+            bool changed = (it == m_threadState.end() || it->second != fingerprint);
+            m_threadState[threadID] = fingerprint;
+
+            if (!changed || unreadCount == "0" || (!myID.empty() && lastSenderID == myID)) {
+                continue;
+            }
+
+            std::string groupName = parts[3].empty() ? "" : cocos2d::ZipUtils::base64URLDecode(parts[3]);
+            std::string senderName = parts[2].empty() ? "" : cocos2d::ZipUtils::base64URLDecode(parts[2]);
+
+            if (!groupName.empty()) {
+                this->showToast(NoticeType::GroupChat, "Group Message", fmt::format("In {} (Click)", groupName));
+            } else if (!senderName.empty()) {
+                this->showToast(NoticeType::DM, "New DM", fmt::format("From {} (Click)", senderName));
+            } else {
+                this->showToast(NoticeType::DM, "New DM", "Click to open chats!");
+            }
+        }
+
+        m_threadsReady = true;
+    }
+
+    void handleNotificationsResponse(std::string const& response) {
+        if (response.empty() || response == "-1" || response.find(':') == std::string::npos) {
+            return;
+        }
+
+        auto entries = utils::string::split(utils::string::split(response, "#")[0], "|");
+        if (entries.empty()) return;
+
+        auto kv = utils::string::split(entries[0], ":");
+        std::string notifID;
+        std::string fromUser;
+
+        for (size_t i = 0; i + 1 < kv.size(); i += 2) {
+            if (kv[i] == "1") notifID = kv[i + 1];
+            else if (kv[i] == "16") fromUser = kv[i + 1];
+        }
+
+        if (notifID.empty()) return;
+
+        if (!m_notifsReady) {
+            m_lastNotifID = notifID;
+            m_notifsReady = true;
+            return;
+        }
+
+        if (notifID != m_lastNotifID) {
+            m_lastNotifID = notifID;
+            std::string sub = fromUser.empty() ? "New activity! (Click)" : fmt::format("From {} (Click)", fromUser);
+            this->showToast(NoticeType::Notification, "Notification", sub);
         }
     }
 };
+
+static NoticeOverlay* getNoticeOverlay() {
+    auto overlay = OverlayManager::get();
+    if (!overlay) return nullptr;
+
+    if (auto existing = typeinfo_cast<NoticeOverlay*>(overlay->getChildByID("chat-notice-overlay"_spr))) {
+        return existing;
+    }
+
+    auto node = NoticeOverlay::create();
+    overlay->addChild(node);
+    return node;
+}
 
 class $modify(ChatNoticeMenuLayer, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
-
-        if (!s_pollerStarted) {
-            s_pollerStarted = true;
-            auto poller = new MessagePoller();
-            poller->checkServer(0.f);
-
-            CCDirector::sharedDirector()->getScheduler()->scheduleSelector(
-                schedule_selector(MessagePoller::checkServer),
-                poller,
-                10.0f,
-                false
-            );
-        }
+        getNoticeOverlay();
         return true;
     }
 };
@@ -190,112 +232,15 @@ class $modify(ChatNoticeMenuLayer, MenuLayer) {
 class $modify(ChatNoticeLevelManager, GameLevelManager) {
     void onGetThreadsCompleted(std::string response, std::string tag) {
         GameLevelManager::onGetThreadsCompleted(response, tag);
-
-        if (response.empty() || response == "-1" || response.find(':') == std::string::npos) {
-            return;
+        if (auto overlay = getNoticeOverlay()) {
+            overlay->handleThreadsResponse(response);
         }
-
-        auto mainSections = splitStr(response, '#');
-        std::string threadsSection = mainSections[0];
-
-        auto threads = splitStr(threadsSection, '|');
-        for (auto const& entry : threads) {
-            if (entry.empty()) continue;
-
-            auto parts = splitStr(entry, ':');
-            if (parts.size() < 7) continue;
-
-            std::string threadID = parts[0];
-            std::string rawUserName = parts[2];
-            std::string rawGroupName = parts[3];
-            std::string unreadCount = parts[4];
-            std::string lastSenderID = parts[5];
-
-            if (threadID.empty()) continue;
-
-            std::string fingerprint = unreadCount + ":" + lastSenderID;
-            for (size_t i = 7; i < parts.size(); ++i) {
-                fingerprint += ":" + parts[i];
-            }
-
-            if (!s_threadsInitialized) {
-                s_threadFingerprintMap[threadID] = fingerprint;
-                continue;
-            }
-
-            std::string prevFingerprint = s_threadFingerprintMap.contains(threadID) ? s_threadFingerprintMap[threadID] : "";
-            s_threadFingerprintMap[threadID] = fingerprint;
-
-            if (fingerprint != prevFingerprint) {
-                auto am = GJAccountManager::sharedState();
-                if (am && std::to_string(am->m_accountID) == lastSenderID) {
-                    continue;
-                }
-
-                if (unreadCount == "0") {
-                    continue;
-                }
-
-                std::string groupName = decodeBase64(rawGroupName);
-                std::string senderName = decodeBase64(rawUserName);
-
-                if (!groupName.empty()) {
-                    showCustomCornerToast(
-                        NoticeType::GroupChat,
-                        "Group Message",
-                        fmt::format("In {} (Click)", groupName)
-                    );
-                } else if (!senderName.empty()) {
-                    showCustomCornerToast(
-                        NoticeType::DM,
-                        "New DM",
-                        fmt::format("From {} (Click)", senderName)
-                    );
-                } else {
-                    showCustomCornerToast(
-                        NoticeType::DM,
-                        "New DM",
-                        "Click to open chats!"
-                    );
-                }
-            }
-        }
-
-        s_threadsInitialized = true;
     }
 
     void onGetNotificationsCompleted(std::string response, std::string tag) {
         GameLevelManager::onGetNotificationsCompleted(response, tag);
-
-        if (response.empty() || response == "-1" || response.find(':') == std::string::npos) {
-            return;
-        }
-
-        size_t entryEnd = response.find_first_of("|#");
-        std::string firstEntry = (entryEnd == std::string::npos) ? response : response.substr(0, entryEnd);
-        auto kv = parseKVEntry(firstEntry);
-
-        if (!kv.contains("1") || kv["1"].empty()) return;
-        std::string notifID = kv["1"];
-
-        if (!s_notifsInitialized) {
-            s_lastNotifID = notifID;
-            s_notifsInitialized = true;
-            return;
-        }
-
-        if (notifID != s_lastNotifID) {
-            s_lastNotifID = notifID;
-            std::string fromUser = kv.contains("16") ? kv["16"] : "";
-            std::string sub = !fromUser.empty()
-                ? fmt::format("From {} (Click)", fromUser)
-                : "New activity! (Click)";
-
-            showCustomCornerToast(
-                NoticeType::Notification,
-                "Notification",
-                sub
-            );
+        if (auto overlay = getNoticeOverlay()) {
+            overlay->handleNotificationsResponse(response);
         }
     }
 };

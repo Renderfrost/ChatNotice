@@ -9,7 +9,7 @@
 	"name": "ChatNotice",
 	"version": "v1.0.0",
 	"developer": "Renderfrost",
-	"description": "Adds an in-game popup for new messages",
+	"description": "Shows clickable corner popups for 2.209 chats and notifications.",
 	"tags": [
 		"enhancement",
 		"interface",
@@ -17,7 +17,7 @@
 		"utility"
 	],
 	"links": {
-		"source": "https://github.com/Renderfrost/ChatNotice"
+		"source": "https://github.com"
 	},
 	"dependencies": {
 		"geode.node-ids": ">=v1.23.3"
@@ -25,9 +25,26 @@
 	"settings": {
 		"hide-in-gameplay": {
 			"name": "Hide During Gameplay",
-			"description": "Prevents message popups from appearing while playing a level.",
+			"description": "Prevents popups from appearing while playing a level.",
 			"type": "bool",
 			"default": true
+		},
+		"play-sound": {
+			"name": "Notification Sound",
+			"description": "Plays a sound effect when a popup appears.",
+			"type": "bool",
+			"default": true
+		},
+		"check-interval": {
+			"name": "Check Interval (Seconds)",
+			"description": "How often the mod checks for new messages and notifications.",
+			"type": "int",
+			"default": 30,
+			"min": 15,
+			"max": 120,
+			"control": {
+				"slider": true
+			}
 		}
 	}
 }

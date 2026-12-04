@@ -1,0 +1,34 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091",
+		"android": "2.2091",
+		"mac": "2.2091",
+		"ios": "2.2091"
+	},
+	"id": "renderfrost.chatnotice",
+	"name": "ChatNotice",
+	"version": "v1.0.0",
+	"developer": "Renderfrost",
+	"description": "Adds an in-game popup for new messages",
+	"tags": [
+		"enhancement",
+		"interface",
+		"online",
+		"utility"
+	],
+	"links": {
+		"source": "https://github.com/Renderfrost/ChatNotice"
+	},
+	"dependencies": {
+		"geode.node-ids": ">=v1.23.3"
+	},
+	"settings": {
+		"hide-in-gameplay": {
+			"name": "Hide During Gameplay",
+			"description": "Prevents message popups from appearing while playing a level.",
+			"type": "bool",
+			"default": true
+		}
+	}
+}

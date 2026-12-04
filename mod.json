@@ -7,7 +7,7 @@
 	},
 	"id": "renderfrost.chatnotice",
 	"name": "ChatNotice",
-	"version": "v1.0.0",
+	"version": "v1.0.1",
 	"developer": "Renderfrost",
 	"description": "Shows clickable corner popups for 2.209 chats and notifications.",
 	"tags": [
